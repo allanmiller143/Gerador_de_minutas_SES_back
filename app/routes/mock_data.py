@@ -154,6 +154,7 @@ def _find_active_resumo_batch_run() -> ResumoBatchRun | None:
 def _empty_resumo_tecnico(error_message: str | None = None) -> dict:
     resumo = ResumoService._normalize_payload({})
     if error_message:
+        resumo["erro_tecnico"] = error_message
         resumo["confronto_documentacao_suporte"]["observacoes"] = [error_message]
         resumo["insumo_parecer"]["pendencias_documentais"] = ["Gerar novamente o resumo técnico após corrigir a falha de processamento."]
         resumo["fontes_consultadas"] = ["Falha ao gerar resumo técnico a partir do PDF"]
@@ -401,10 +402,14 @@ def _run_single_batch_target(app, run_id: int, processo_id: int | None, sei: dic
 
             payload = version.payload or {}
             obs = payload.get("confronto_documentacao_suporte", {}).get("observacoes", [])
-            has_error = any("falha" in str(o).lower() or "error" in str(o).lower() for o in obs)
+            has_error = bool(payload.get("erro_tecnico") or payload.get("error"))
+            if not has_error and "Falha ao gerar resumo técnico a partir do PDF" in payload.get("fontes_consultadas", []):
+                has_error = True
+            if not has_error and any(str(o).startswith("Falha ao gerar resumo técnico") or "Gemini não retornou" in str(o) for o in obs):
+                has_error = True
 
             if has_error:
-                err_msg = "; ".join(str(o) for o in obs)
+                err_msg = payload.get("erro_tecnico") or payload.get("error") or "; ".join(str(o) for o in obs)
                 if processo_obj:
                     processo_obj.status_processamento = "Falhou"
                     processo_obj.status = "Falha na análise"
@@ -441,6 +446,13 @@ def _run_single_batch_target(app, run_id: int, processo_id: int | None, sei: dic
                     processo_obj.complexidade_justificativa = payload["complexidade_justificativa"]
                 if payload.get("alerta_ocr"):
                     processo_obj.alerta_ocr = payload["alerta_ocr"]
+
+                med = payload.get("resumo_processo", {}).get("medicamento_solicitado")
+                assunto_custom = payload.get("assunto")
+                if med and str(med).strip().lower() not in ("não informado", "nao informado", "none", ""):
+                    processo_obj.assunto = f"Solicitação de {str(med).strip()}"
+                elif assunto_custom and str(assunto_custom).strip().lower() not in ("não informado", "nao informado", "pendente de análise", "none", ""):
+                    processo_obj.assunto = str(assunto_custom).strip()
 
                 db.session.commit()
 
