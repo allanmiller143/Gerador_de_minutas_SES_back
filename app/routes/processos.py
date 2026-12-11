@@ -586,6 +586,7 @@ def _process_queued_analysis(processo_id: int, apenas_minuta: bool = False, retr
         )
 
         # Atualiza status para Concluído.
+        processo.atualizar_prioridade()
         duration = int(round(time.time() - start_time))
         processo.tempo_analise = duration
         processo.status_processamento = "Concluído"
@@ -775,6 +776,38 @@ def update_status(processo_id):
         return jsonify({'msg': 'Processo não encontrado'}), 404
 
     data = request.get_json(silent=True) or {}
+    campos_prioridade_legal = (
+        "prioridade_oncologica",
+        "prioridade_crianca",
+        "prioridade_idoso",
+    )
+    for campo in campos_prioridade_legal:
+        if campo in data and not isinstance(data[campo], bool):
+            return jsonify({"error": f"'{campo}' deve ser um valor booleano."}), 400
+    prioridades_validas = {"Baixa", "Média", "Alta", "Máxima"}
+    override = data.get("prioridade_manual_override", processo.prioridade_manual_override)
+    justificativa_override = data.get(
+        "prioridade_manual_justificativa",
+        processo.prioridade_manual_justificativa,
+    )
+    if (
+        "prioridade_manual_override" in data
+        and data["prioridade_manual_override"] is None
+        and "prioridade_manual_justificativa" not in data
+    ):
+        justificativa_override = None
+    if (
+        "prioridade_manual_override" in data
+        and override is not None
+        and (not isinstance(override, str) or override not in prioridades_validas)
+    ):
+        return jsonify({"error": "Prioridade manual inválida."}), 400
+    if override is not None and (
+        not isinstance(justificativa_override, str) or not justificativa_override.strip()
+    ):
+        return jsonify({"error": "Informe uma justificativa para a prioridade manual."}), 400
+    if override is None and justificativa_override:
+        return jsonify({"error": "Remova a justificativa ao limpar a prioridade manual."}), 400
 
     if 'status' in data:
         #Quando entrar em 'Em revisão' registra início da análise caso esteja vazio.
@@ -799,6 +832,16 @@ def update_status(processo_id):
         processo.foi_alterado = data['foi_alterado']
     if 'prioridade_original' in data:
         processo.prioridade_original = data['prioridade_original']
+    for campo in campos_prioridade_legal:
+        if campo in data:
+            setattr(processo, campo, data[campo])
+    if "prioridade_manual_override" in data:
+        processo.prioridade_manual_override = override
+        processo.prioridade_manual_justificativa = (
+            justificativa_override if override is not None else None
+        )
+    elif "prioridade_manual_justificativa" in data:
+        processo.prioridade_manual_justificativa = justificativa_override
     if 'minuta' in data:
         processo.minuta = data['minuta']
     if 'status' in data:
@@ -809,6 +852,9 @@ def update_status(processo_id):
         processo.complexidade = data['complexidade']
     if 'complexidade_justificativa' in data:
         processo.complexidade_justificativa = data['complexidade_justificativa']
+
+    if any(campo in data for campo in campos_prioridade_legal) or "prioridade_manual_override" in data:
+        processo.atualizar_prioridade()
 
     db.session.commit()
     return jsonify(processo.to_dict()), 200

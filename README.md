@@ -124,6 +124,43 @@ A documentação de uso do serviço de resumo técnico, com instruções de exec
 | `POST` | `/users/create` | Criação manual de usuários por admin |
 | `DELETE` | `/users/<id>` | Exclusão de um usuário específico |
 
+### Prioridade de processos (`/processos`)
+As rotas de processos ficam no backend; as telas que consomem esses endpoints estão em outro projeto. A análise do processo classifica automaticamente:
+
+- Tratamento oncológico, usando CID C00–C97 ou diagnóstico/objetivo clínico compatível.
+- Criança até 11 anos e pessoa idosa a partir de 60 anos, usando idade/data de nascimento em RG/CNH ou identificação explícita do próprio paciente nos documentos.
+
+O extrator distingue data de nascimento de emissão e não guarda a data de nascimento no resumo persistido. Se não houver idade, data de nascimento ou identificação explícita da faixa etária do próprio paciente, não estima o dado. A resposta de `GET /processos/` inclui `prioridade_automatica_motivos` para explicar os critérios detectados. Para incluir outras regras automáticas, adicione uma regra à lista `AUTO_MAX_PRIORITY_RULES` em `app/models.py`.
+
+Também é possível marcar manualmente um dos critérios abaixo para elevar o processo a `Máxima`:
+
+```http
+PATCH /processos/<processo_id>/status
+Authorization: Bearer <token>
+Content-Type: application/json
+```
+
+Envie um ou mais indicadores como booleanos:
+
+```json
+{
+  "prioridade_oncologica": true,
+  "prioridade_crianca": false,
+  "prioridade_idoso": false
+}
+```
+
+Uma prioridade detectada automaticamente ou marcada manualmente fica `Máxima`, a menos que um usuário defina uma substituição manual com justificativa:
+
+```json
+{
+  "prioridade_manual_override": "Alta",
+  "prioridade_manual_justificativa": "Revisão humana do enquadramento."
+}
+```
+
+Para remover a substituição e voltar às regras automáticas, envie `"prioridade_manual_override": null`. A justificativa é obrigatória para qualquer substituição. Aplique a migração (`flask db upgrade`) no banco de dados do ambiente antes de implantar a versão.
+
 ---
 
 ## 🤖 Configuração do RPA (Extração SEI)
