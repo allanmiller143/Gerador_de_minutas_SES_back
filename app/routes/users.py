@@ -136,13 +136,14 @@ def update_user(user_id):
 @jwt_required()
 @role_required("admin")
 def list_users():
-    users = User.query.all()
+    users = User.query.filter_by(is_active=True).order_by(User.username.asc()).all()
     output = []
     for user in users:
         user_data = {
             "id": user.id,
             "username": user.username,
             "email": user.email,
+            "is_active": user.is_active,
             "roles": [role.name for role in user.roles]
         }
         output.append(user_data)

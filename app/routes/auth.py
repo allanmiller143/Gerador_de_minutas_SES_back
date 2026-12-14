@@ -55,8 +55,12 @@ def refresh():
 @jwt_required()
 def protected():
     current_user_id = get_jwt_identity()
-    user = db.session.get(User, current_user_id)
-    return jsonify(logged_in_as=user.username, roles=[role.name for role in user.roles]), 200
+    user = db.session.get(User, int(current_user_id))
+    return jsonify(
+        logged_in_as=user.username,
+        email=user.email,
+        roles=[role.name for role in user.roles]
+    ), 200
 
 @auth_bp.route("/change-password", methods=["POST"])
 @jwt_required()

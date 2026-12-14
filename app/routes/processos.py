@@ -17,11 +17,16 @@ from sqlalchemy.exc import IntegrityError
 from google.cloud import storage
 from datetime import datetime, timedelta, date
 
-from app.models import Remetente, ResumoTecnicoVersion
+from app.models import Remetente, ResumoTecnicoVersion, User, Role
 from app.models import db, ProcessoSEI
 from app.utils.decorators import role_required
 from app.utils.gcs_utils import upload_file_to_gcs
 from app.utils import rpasei
+from app.utils.task_distribution import (
+    get_usuarios_elegiveis,
+    selecionar_usuario_menor_carga,
+    distribuir_processos_sem_responsavel,
+)
 
 processos_bp = Blueprint("processos", __name__, url_prefix="/processos")
 
@@ -829,12 +834,48 @@ def dashboard_metrics():
 
     result = {status: count for status, count in counts}
 
+    analistas_ativos = get_usuarios_elegiveis()
+    contagem_por_usuario = db.session.query(
+        ProcessoSEI.analista,
+        func.count(ProcessoSEI.id).label("total_tasks"),
+        func.sum(case((ProcessoSEI.status == "Concluído", 1), else_=0)).label("concluidos"),
+        func.sum(case((ProcessoSEI.status != "Concluído", 1), else_=0)).label("pendentes"),
+    ).filter(
+        ProcessoSEI.analista.isnot(None)
+    ).group_by(
+        ProcessoSEI.analista
+    ).all()
+
+    mapa_usuarios = {
+        row.analista: {
+            "total_tasks": int(row.total_tasks or 0),
+            "pendentes": int(row.pendentes or 0),
+            "concluidos": int(row.concluidos or 0),
+        }
+        for row in contagem_por_usuario
+    }
+
+    situacao_usuarios = []
+    for u in analistas_ativos:
+        stats = mapa_usuarios.get(u.username, {"total_tasks": 0, "pendentes": 0, "concluidos": 0})
+        situacao_usuarios.append({
+            "id": u.id,
+            "username": u.username,
+            "email": u.email,
+            "total_tasks": stats["total_tasks"],
+            "pendentes": stats["pendentes"],
+            "concluidos": stats["concluidos"],
+        })
+
+    situacao_usuarios.sort(key=lambda item: (-item["total_tasks"], item["username"].lower()))
+
     return jsonify({
         'preAnalisadosIA': result.get('Pré-análise', 0),
         'emRevisaoHumana': result.get('Em revisão', 0),
         'concluidos': result.get('Concluído', 0),
         'falhas': result.get('Falha na análise', 0) + result.get('Erro de análise', 0), #Conta os erros
         'total': sum(result.values()),
+        'situacao_usuarios': situacao_usuarios,
     }), 200
 
 
@@ -869,6 +910,8 @@ def upload_processo():
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
+    responsavel_inicial = request.form.get("analista") or selecionar_usuario_menor_carga()
+
     novo_processo = ProcessoSEI(
         numero=numero,
         assunto=assunto,
@@ -879,7 +922,8 @@ def upload_processo():
         iaConfidence=0.0,
         remetente=remetente,
         prazo_legal_dias=prazo_legal_dias,
-        data_emissao_documento=data_emissao_doc
+        data_emissao_documento=data_emissao_doc,
+        analista=responsavel_inicial,
     )
     
     try:
@@ -1237,16 +1281,20 @@ def sincronizar_processos_sei_rotina(app_context):
                 # Extrair a string do remetente para salvar no banco
                 nome_remetente_str = remetente_obj.nome_completo if remetente_obj else nome_extraido_do_sei
 
+                # Seleciona o usuário com menor carga para ser o responsável pelo processo.
+                responsavel_designado = selecionar_usuario_menor_carga()
+
                 novo_processo = ProcessoSEI(
                     numero=numero_sei,
-                    assunto="Importado via Rotina SEI", 
+                    assunto="Importado via Rotina SEI",
                     status="Pré-análise",
                     status_processamento="Processando",
                     arquivoPdf=url_gcs,
                     prazo_legal_dias=prazo_dias_extraido,
                     data_emissao_documento=datetime.now(),
                     remetente=nome_remetente_str,
-                    prioridade_original=prioridade_remetente
+                    prioridade_original=prioridade_remetente,
+                    analista=responsavel_designado,
                 )
                 
                 novo_processo.atualizar_prioridade()
@@ -1260,6 +1308,8 @@ def sincronizar_processos_sei_rotina(app_context):
                 db.session.rollback() 
                 print(f"error: {str(e)}")
                 continue
+        # Distribui os processos que não tiveram um responsável designado
+        distribuir_processos_sem_responsavel()
 
 @processos_bp.route('/relatorios/metrics', methods=['GET'])
 @jwt_required()
@@ -1395,3 +1445,58 @@ def enviar_para_sei(processo_id):
         db.session.rollback()
         logging.error(f"Erro ao enviar documento ao SEI para o processo {processo.id}: {e}")
         return jsonify({"error": f"Erro interno ao interagir com o SEI: {str(e)}"}), 500
+
+@processos_bp.route('/<int:processo_id>/atribuir', methods=['PATCH'])
+@jwt_required()
+@role_required("admin")
+def atribuir_processo(processo_id):
+    processo = db.session.get(ProcessoSEI, processo_id)
+    if not processo:
+        return jsonify({'msg': 'Processo não encontrado'}), 404
+
+    data = request.get_json(silent=True) or {}
+    analista_username = (data.get("analista") or "").strip()
+
+    if not analista_username:
+        processo.analista = None
+        db.session.commit()
+        return jsonify({
+            "message": "Atribuição removida com sucesso.",
+            "processo": processo.to_dict(),
+        }), 200
+
+    usuario = User.query.filter_by(username=analista_username, is_active=True).first()
+    if not usuario:
+        return jsonify({'msg': 'Usuário não encontrado ou inativo'}), 404
+
+    if usuario.has_role("admin") or not usuario.has_role("analyst"):
+        return jsonify({'msg': 'Tarefas só podem ser atribuídas a analistas'}), 400
+
+    processo.analista = usuario.username
+    db.session.commit()
+
+    return jsonify({
+        "message": f"Processo atribuído para {usuario.username}.",
+        "processo": processo.to_dict(),
+    }), 200
+
+
+@processos_bp.route('/distribuir-pendentes', methods=['POST'])
+@jwt_required()
+@role_required("admin")
+def distribuir_pendentes_endpoint():
+    admins = [
+        u.username for u in User.query.join(User.roles).filter(Role.name == "admin").all()
+    ]
+    if admins:
+        ProcessoSEI.query.filter(
+            ProcessoSEI.analista.in_(admins),
+            ProcessoSEI.status != "Concluído",
+        ).update({"analista": None}, synchronize_session=False)
+        db.session.commit()
+
+    qtd = distribuir_processos_sem_responsavel()
+    return jsonify({
+        "message": f"{qtd} processo(s) distribuído(s) entre os analistas com sucesso.",
+        "distribuídos": qtd,
+    }), 200
