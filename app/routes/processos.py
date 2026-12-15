@@ -821,22 +821,34 @@ def update_status(processo_id):
 @processos_bp.route('/dashboard/metrics', methods=['GET'])
 @jwt_required()
 def dashboard_metrics():
-    # Retorna os valores por status para os cards do Dashboard
+    from app.utils.rename_sync_service import obter_info_atualizacao_rename
+
     counts = db.session.query(
         ProcessoSEI.status,
         func.count(ProcessoSEI.id)
     ).group_by(ProcessoSEI.status).all()
 
     result = {status: count for status, count in counts}
+    rename_info = obter_info_atualizacao_rename()
 
     return jsonify({
         'preAnalisadosIA': result.get('Pré-análise', 0),
         'emRevisaoHumana': result.get('Em revisão', 0),
         'concluidos': result.get('Concluído', 0),
-        'falhas': result.get('Falha na análise', 0) + result.get('Erro de análise', 0), #Conta os erros
+        'falhas': result.get('Falha na análise', 0) + result.get('Erro de análise', 0),
         'total': sum(result.values()),
+        'rename_ultima_atualizacao': rename_info['atualizada_em_texto'],
+        'rename_ultima_atualizacao_iso': rename_info['atualizada_em_iso'],
     }), 200
 
+
+@processos_bp.route('/rename/sincronizar', methods=['POST'])
+@jwt_required()
+def sincronizar_rename_manual():
+    from app.utils.rename_sync_service import sincronizar_rename_diaria
+    resultado = sincronizar_rename_diaria()
+    status_code = 200 if resultado.get("status") == "ok" else 500
+    return jsonify(resultado), status_code
 
 # ---------------------------------------------------------------------------
 # Upload e IA (Gemini)
