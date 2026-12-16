@@ -90,3 +90,25 @@ def distribuir_processos_sem_responsavel() -> int:
         db.session.commit()
 
     return atribuidos
+
+def resolver_responsavel_por_sei(sei_username: str | None) -> str | None:
+    """
+    Busca um analista ativo pelo sei_username (ex.: 'nome.sobrenome').
+    Se não encontrar ou vier vazio, distribui automaticamente pela menor carga.
+    """
+    if sei_username:
+        alvo = sei_username.strip().lower()
+        usuario = (
+            User.query.join(User.roles)
+            .filter(
+                User.is_active.is_(True),
+                func.lower(User.sei_username) == alvo,
+                Role.name == "analyst",
+                ~User.roles.any(Role.name == "admin"),
+            )
+            .first()
+        )
+        if usuario:
+            return usuario.username
+
+    return selecionar_usuario_menor_carga()
