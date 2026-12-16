@@ -376,7 +376,7 @@ def run(numero_processo: str) -> Dict[str, Any]:
             browser.close()
 
 # LISTA TODOS OS PROCESSOS NA CAIXA DE "RECEBIDOS" (COM PAGINAÇÃO DO SEI)
-def buscar_todos_processos_recebidos() -> List[str]:
+def buscar_todos_processos_recebidos(incluir_atribuicao: bool = False) -> List[str]:
     cfg: Dict[str, Any] = {
         "USUARIO": current_app.config["SEI_USER"],
         "SENHA": current_app.config["SEI_PASS"],
@@ -388,6 +388,9 @@ def buscar_todos_processos_recebidos() -> List[str]:
     cfg["DEFAULT_TIMEOUT"] = int(current_app.config.get("SEI_TIMEOUT_MS", 60000))
 
     lista_processos = []
+    itens_com_atribuicao: List[Dict[str, Optional[str]]] = []
+    numeros_vistos = set()
+
     with sync_playwright() as pw:
         browser = pw.chromium.launch(**_get_browser_launch_options(cfg))
         context = _criar_contexto_browser(browser)
@@ -403,18 +406,44 @@ def buscar_todos_processos_recebidos() -> List[str]:
                 page.wait_for_selector("table#tblProcessosRecebidos tbody tr", timeout=cfg["DEFAULT_TIMEOUT"])
                 
                 # Extrai todos os processos da página atual
-                linhas_texto = page.locator("table#tblProcessosRecebidos tbody tr").all_inner_texts()
+                linhas = page.locator("table#tblProcessosRecebidos tbody tr")
+                linhas_texto = linhas.all_inner_texts()
+                total_linhas = len(linhas_texto)
                 novos_nesta_pagina = 0
-                for texto in linhas_texto:
-                    match = re.search(r"\d{5,}\.\d{6}/\d{4}-\d{2}", texto)
-                    if match:
-                        numero = match.group(0)
-                        if numero not in lista_processos:
-                            lista_processos.append(numero)
-                            novos_nesta_pagina += 1
-                
-                logging.info(f"Página {pagina} do SEI processada: {novos_nesta_pagina} novos processos (total acumulado: {len(lista_processos)}).")
-                
+
+                for i in range(total_linhas):
+                    texto_linha = linhas_texto[i]
+
+                    match = re.search(r"\d{5,}\.\d{6}/\d{4}-\d{2}", texto_linha)
+                    if not match:
+                        continue
+
+                    numero = match.group(0)
+                    if numero in numeros_vistos:
+                        continue
+
+                    atribuicao_sei: Optional[str] = None
+                    link_atribuicao = linhas.nth(i).locator(
+                        "a.ancoraSigla, a[href*='procedimento_atribuicao_listar']"
+                    )
+                    if link_atribuicao.count() > 0:
+                        raw_sigla = (link_atribuicao.first.inner_text() or "").strip().strip("()").lower()
+                        if raw_sigla:
+                            atribuicao_sei = raw_sigla
+
+                    numeros_vistos.add(numero)
+                    lista_processos.append(numero)
+                    itens_com_atribuicao.append({
+                        "numero": numero,
+                        "atribuicao_sei": atribuicao_sei,
+                    })
+                    novos_nesta_pagina += 1
+
+                logging.info(
+                    f"Página {pagina} do SEI processada: {novos_nesta_pagina} novos processos "
+                    f"(total acumulado: {len(lista_processos)})."
+                )
+
                 # Se não encontrou nenhum processo novo nesta página, encerra
                 if novos_nesta_pagina == 0:
                     break
@@ -444,8 +473,8 @@ def buscar_todos_processos_recebidos() -> List[str]:
             logging.error(f"⛔ Erro ao listar processos da caixa de recebidos: {e}")
         finally:
             browser.close()
-            
-    return lista_processos
+
+    return itens_com_atribuicao if incluir_atribuicao else lista_processos
 
 
 #Entra no processo, preenche o fomrulário básico e cria um documento com a minuta da IA.

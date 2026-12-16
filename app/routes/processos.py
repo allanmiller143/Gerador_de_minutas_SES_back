@@ -25,6 +25,7 @@ from app.utils import rpasei
 from app.utils.task_distribution import (
     get_usuarios_elegiveis,
     selecionar_usuario_menor_carga,
+    resolver_responsavel_por_sei,
     distribuir_processos_sem_responsavel,
 )
 
@@ -1208,14 +1209,22 @@ def sincronizar_processos_sei_rotina(app_context):
     with app_context.app_context():
         # Chama a função no rpasei para pegar todos os processos da tela inicial.
         try:
-            lista_processos = rpasei.buscar_todos_processos_recebidos()
+            itens_recebidos = rpasei.buscar_todos_processos_recebidos(incluir_atribuicao=True)
         except Exception as e:
             print(f"error: {e}")
             return
-
         # Loop para passar todos os processos
-        for numero_sei in lista_processos:
-            
+        for item in itens_recebidos:
+            if isinstance(item, dict):
+                numero_sei = item.get("numero")
+                atribuicao_sei = item.get("atribuicao_sei")
+            else:
+                numero_sei = item
+                atribuicao_sei = None
+
+            if not numero_sei:
+                continue
+
             # Verifica se o processo já existe.
             processo_existente = ProcessoSEI.query.filter_by(numero=numero_sei).first()
             if processo_existente:
@@ -1282,7 +1291,7 @@ def sincronizar_processos_sei_rotina(app_context):
                 nome_remetente_str = remetente_obj.nome_completo if remetente_obj else nome_extraido_do_sei
 
                 # Seleciona o usuário com menor carga para ser o responsável pelo processo.
-                responsavel_designado = selecionar_usuario_menor_carga()
+                responsavel_designado = resolver_responsavel_por_sei(atribuicao_sei)
 
                 novo_processo = ProcessoSEI(
                     numero=numero_sei,
