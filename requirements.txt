@@ -68,3 +68,4 @@ zope.interface==8.5
 playwright==1.62.0
 pypdf
 google-adk>=2.9.1
+tzdata

@@ -609,6 +609,9 @@ class GeminiService:
 
             complexidade_rename, justificativa_rename = _classificar_complexidade_via_rename(decisoes)
 
+            from app.utils.rename_sync_service import obter_info_atualizacao_rename
+            rename_data = obter_info_atualizacao_rename().get("atualizada_em_texto") or "versão vigente na Base de Conhecimento"
+
             # Passo 5: Geração da Minuta
             system_instruction_redator = f"""
             Você é um farmacêutico avaliador da Secretaria de Saúde do Estado de Pernambuco (SES-PE).
@@ -619,7 +622,7 @@ class GeminiService:
             1. CABEÇALHO INSTITUCIONAL: Secretaria de Saúde de Pernambuco (SES-PE) / Assistência Farmacêutica.
             2. IDENTIFICAÇÃO DO PROCESSO: Processo SEI nº {numero_sei_ref}.
             3. RELATÓRIO SINTÉTICO: Paciente, medicamento pleiteado, CID/diagnóstico e prescrição.
-            4. ANÁLISE TÉCNICA E FUNDAMENTAÇÃO: Confronto das evidências com o PCDT/RENAME/REESME e critérios do SUS. Caso a análise sugira o indeferimento devido à impossibilidade de fornecer o insumo para o CID informado, incluir todos os insumos que podem ser dispensados para aquele CID.
+            4. ANÁLISE TÉCNICA E FUNDAMENTAÇÃO: Confronto das evidências com o PCDT/RENAME (base atualizada em {rename_data})/REESME e critérios do SUS. Caso a análise sugira o indeferimento devido à impossibilidade de fornecer o insumo para o CID informado, incluir todos os insumos que podem ser dispensados para aquele CID.
             5. CONCLUSÃO TÉCNICA SUGERIDA: Sugestão preliminar, pendências documentais e necessidade expressa de validação humana final.
             Não adicione introduções ou saudações fora do padrão formal do parecer.
 
@@ -702,6 +705,9 @@ class GeminiService:
             numero_sei = str(numero_sei or "").strip()
             numero_sei_ref = numero_sei or "[DEIXE EM BRANCO SE NAO HOUVER]"
 
+            from app.utils.rename_sync_service import obter_info_atualizacao_rename
+            rename_data = obter_info_atualizacao_rename().get("atualizada_em_texto") or "versão vigente na Base de Conhecimento"
+
             system_instruction = f"""
             Você é um farmacêutico avaliador da Secretaria de Saúde do Estado de Pernambuco (SES-PE).
             Elabore um PARECER TÉCNICO institucional com base estrita no resumo técnico fornecido.
@@ -711,7 +717,7 @@ class GeminiService:
             1. CABEÇALHO INSTITUCIONAL: Secretaria de Saúde de Pernambuco (SES-PE) / Assistência Farmacêutica.
             2. IDENTIFICAÇÃO DO PROCESSO: Processo SEI nº {numero_sei_ref}.
             3. RELATÓRIO SINTÉTICO: Paciente, medicamento pleiteado, CID/diagnóstico e prescrição.
-            4. ANÁLISE TÉCNICA E FUNDAMENTAÇÃO: Confronto das evidências com o PCDT/RENAME/REESME e critérios do SUS. Caso a análise sugira o indeferimento devido à impossibilidade de fornecer o insumo para o CID informado, incluir todos os insumos que podem ser dispensados para aquele CID.
+            4. ANÁLISE TÉCNICA E FUNDAMENTAÇÃO: Confronto das evidências com o PCDT/RENAME (base atualizada em {rename_data})/REESME e critérios do SUS. Caso a análise sugira o indeferimento devido à impossibilidade de fornecer o insumo para o CID informado, incluir todos os insumos que podem ser dispensados para aquele CID.
             5. CONCLUSÃO TÉCNICA SUGERIDA: Sugestão preliminar, pendências documentais e necessidade expressa de validação humana final.
             Não adicione introduções ou saudações fora do padrão formal do parecer.
             """

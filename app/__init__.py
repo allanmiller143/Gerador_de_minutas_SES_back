@@ -30,17 +30,39 @@ from app.models import db, bcrypt, User, Role, ProcessoSEI
 #             if 'prioridade_original' not in processo_columns:
 #                 connection.execute(text("ALTER TABLE processos_sei ADD COLUMN prioridade_original VARCHAR(50)"))
 
+
+#Inicia thread em segundo plano para atualização diária da RENAME (madrugada) e rotina batch.
 def start_scheduler_thread(app):
-    """Inicia thread em segundo plano que executa a rotina batch no horário agendado, independente de ter requisições HTTP ou usuários logados."""
     def scheduler_loop():
         import time
+        from datetime import datetime, timezone
+        from zoneinfo import ZoneInfo
         from app.routes.mock_data import execute_due_resumo_batch
+        from app.utils.rename_sync_service import sincronizar_rename_diaria, get_documento_rename_ativo
+
+        tz_recife = ZoneInfo("America/Recife")
+        hora_alvo = int(os.getenv("RENAME_SYNC_HOUR", "2"))  # 02:00 da madrugada
+
         while True:
             try:
                 with app.app_context():
+                    agora_recife = datetime.now(tz_recife)
+                    if agora_recife.hour == hora_alvo:
+                        doc = get_documento_rename_ativo()
+                        ja_rodou_hoje = False
+                        if doc and doc.updated_at:
+                            dt_doc = doc.updated_at
+                            if dt_doc.tzinfo is None:
+                                dt_doc = dt_doc.replace(tzinfo=timezone.utc)
+                            ja_rodou_hoje = dt_doc.astimezone(tz_recife).date() == agora_recife.date()
+
+                        if not ja_rodou_hoje:
+                            app.logger.info("Iniciando sincronização diária da RENAME (madrugada)...")
+                            sincronizar_rename_diaria()
+
                     execute_due_resumo_batch()
             except Exception as e:
-                app.logger.error(f"Erro no agendador batch em background: {e}")
+                app.logger.error(f"Erro no agendador em background: {e}")
             time.sleep(30)
 
     from threading import Thread

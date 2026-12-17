@@ -593,6 +593,101 @@ def extrair_data_vencimento(texto_pdf):
     
     return None
 
+#Acessa o painel do RENAME e baixa o PDF completo da tabela.
+def baixar_rename_tempo_real() -> Dict[str, Any]:
+    url_gov = os.getenv(
+        "RENAME_PAINEL_URL",
+        "https://www.gov.br/saude/pt-br/composicao/sectics/rename",
+    )
+    headless_env = os.getenv("HEADLESS", "True").lower() in {"1", "true", "yes", "y"}
+    cfg: Dict[str, Any] = {
+        "HEADLESS_MODE": headless_env,
+        "DEFAULT_TIMEOUT": int(os.getenv("SEI_TIMEOUT_MS", "60000")),
+    }
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(**_get_browser_launch_options(cfg))
+        context = _criar_contexto_browser(browser)
+        page = context.new_page()
+
+        try:
+            logging.info("→ Buscando link atualizado da RENAME no portal gov.br...")
+            page.goto(url_gov, timeout=cfg["DEFAULT_TIMEOUT"], wait_until="domcontentloaded")
+
+            link_painel = page.locator("a.outstanding-link[href*='mstrWeb']").first
+            link_painel.wait_for(state="attached", timeout=cfg["DEFAULT_TIMEOUT"])
+            url_mstr = link_painel.get_attribute("href")
+
+            if not url_mstr:
+                raise RuntimeError("Atributo href do painel RENAME não encontrado no gov.br.")
+
+            logging.info("→ Abrindo dashboard MicroStrategy da RENAME...")
+            page.goto(url_mstr, timeout=cfg["DEFAULT_TIMEOUT"], wait_until="domcontentloaded")
+
+            cabecalho_tabela = page.locator(
+                "td.xtab-td:has-text('Denominação Comum Brasileira') >> visible=true"
+            ).first
+            cabecalho_tabela.wait_for(state="visible", timeout=cfg["DEFAULT_TIMEOUT"])
+            page.wait_for_timeout(1500)
+
+            container_tabela = cabecalho_tabela.locator(
+                "xpath=ancestor::*[.//div[contains(@class, 'right-toolbar')]][1]"
+            )
+
+            box = container_tabela.bounding_box() or cabecalho_tabela.bounding_box()
+            if box:
+                page.mouse.move(box["x"] + box["width"] / 2, box["y"] + 15)
+                page.wait_for_timeout(800)
+
+            toolbar = container_tabela.locator(".right-toolbar .mstrmojo-VITitleToolbar").first
+            if toolbar.count() > 0:
+                toolbar.evaluate("el => el.classList.remove('hidden')")
+
+            botao_menu = container_tabela.locator(".right-toolbar .item.mnu").first
+            botao_menu.click()
+
+            #Abre o submenu "Exportar".
+            opcao_exportar = page.locator("a.item.export.mstrmojo-ui-Menu-item >> visible=true").first
+            opcao_exportar.wait_for(state="visible", timeout=15000)
+            opcao_exportar.hover()
+            page.wait_for_timeout(500)
+
+            opcao_pdf = page.locator("a.item.exportToPDF.mstrmojo-ui-Menu-item >> visible=true").first
+            if not opcao_pdf.is_visible():
+                opcao_exportar.click()
+                opcao_pdf.wait_for(state="visible", timeout=10000)
+
+            #Clica em "PDF" e captura a nova aba aberta.
+            logging.info("→ Acionando opção PDF e aguardando abertura da aba de exportação...")
+            with context.expect_page(timeout=120000) as nova_aba_info:
+                opcao_pdf.click()
+
+            nova_aba = nova_aba_info.value
+            nova_aba.wait_for_load_state("domcontentloaded", timeout=120000)
+            pdf_url = nova_aba.url
+            logging.info(f"→ Aba de exportação detectada: {pdf_url}")
+
+            resposta = context.request.get(pdf_url, timeout=120000)
+            if not resposta.ok:
+                raise RuntimeError(f"Falha HTTP {resposta.status} ao baixar o PDF da RENAME.")
+
+            file_bytes = resposta.body()
+            nova_aba.close()
+
+            logging.info(f"✓ RENAME baixada com sucesso ({len(file_bytes)} bytes).")
+            return {
+                "status": "ok",
+                "filename": "RENAME_em_tempo_real.pdf",
+                "bytes": file_bytes,
+                "mime_type": "application/pdf",
+            }
+
+        except Exception as e:
+            logging.error(f"Erro no RPA ao baixar RENAME em tempo real: {e}")
+            return {"status": "erro", "mensagem": str(e)}
+        finally:
+            browser.close()
+
 
 
 if __name__ == "__main__":
