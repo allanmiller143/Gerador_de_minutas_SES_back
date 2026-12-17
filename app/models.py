@@ -1,10 +1,125 @@
 import json
+import re
+import unicodedata
 from datetime import datetime, timezone, date
 from flask_sqlalchemy import SQLAlchemy
 from flask_bcrypt import Bcrypt
 
 db = SQLAlchemy()
 bcrypt = Bcrypt()
+
+
+def _resumo_processo_dict(resumo):
+    if isinstance(resumo, str):
+        try:
+            resumo = json.loads(resumo)
+        except json.JSONDecodeError:
+            return {}
+    if not isinstance(resumo, dict):
+        return {}
+    resumo_processo = resumo.get("resumo_processo")
+    return resumo_processo if isinstance(resumo_processo, dict) else {}
+
+
+def _idade_paciente(resumo_processo):
+    idade = resumo_processo.get("idade_paciente")
+    if isinstance(idade, int) and not isinstance(idade, bool):
+        return idade if 0 <= idade <= 130 else None
+    if isinstance(idade, str):
+        match = re.fullmatch(r"\s*(\d{1,3})(?:\s+anos?)?\s*", idade, re.IGNORECASE)
+        if match:
+            idade = int(match.group(1))
+            return idade if idade <= 130 else None
+    return None
+
+
+def normalizar_dados_etarios(resumo_processo, data_referencia=None):
+    idade = _idade_paciente(resumo_processo)
+    if idade is None:
+        nascimento = resumo_processo.get("data_nascimento_paciente")
+        if isinstance(nascimento, datetime):
+            nascimento = nascimento.date()
+        if isinstance(nascimento, date):
+            data_nascimento = nascimento
+        elif isinstance(nascimento, str):
+            data_nascimento = None
+            for formato in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y"):
+                try:
+                    data_nascimento = datetime.strptime(nascimento.strip(), formato).date()
+                    break
+                except ValueError:
+                    continue
+        else:
+            data_nascimento = None
+
+        referencia = data_referencia or date.today()
+        if data_nascimento and data_nascimento <= referencia:
+            idade = referencia.year - data_nascimento.year
+            if (referencia.month, referencia.day) < (data_nascimento.month, data_nascimento.day):
+                idade -= 1
+            if not 0 <= idade <= 130:
+                idade = None
+
+    resumo_processo["idade_paciente"] = idade
+    for campo in ("paciente_crianca", "paciente_idoso"):
+        if not isinstance(resumo_processo.get(campo), bool):
+            resumo_processo[campo] = None
+    resumo_processo.pop("data_nascimento_paciente", None)
+    return idade
+
+
+def _is_treatment_oncologic(resumo_processo):
+    cids = resumo_processo.get("cid_informado", "")
+    if isinstance(cids, list):
+        cids = " ".join(
+            str(item.get("codigo", "")) if isinstance(item, dict) else str(item)
+            for item in cids
+        )
+    if re.search(
+        r"(?<![A-Z0-9])C(?:0[0-9]|[1-8][0-9]|9[0-7])(?:\.\d{1,2})?(?!\d)",
+        str(cids),
+        re.IGNORECASE,
+    ):
+        return True
+
+    clinical_text = " ".join(
+        str(resumo_processo.get(field, ""))
+        for field in ("diagnostico_informado", "objetivo_da_solicitacao")
+    )
+    normalized_text = "".join(
+        character
+        for character in unicodedata.normalize("NFKD", clinical_text).casefold()
+        if not unicodedata.combining(character)
+    )
+    return bool(
+        re.search(
+            r"\b(?:oncolog\w*|cancer\w*|neoplasia maligna|tumor maligno|carcinoma|"
+            r"leucemia|linfoma|mieloma|sarcoma|melanoma)\b",
+            normalized_text,
+        )
+    )
+
+
+def _is_child(resumo_processo):
+    age = _idade_paciente(resumo_processo)
+    if age is not None:
+        return age < 12
+    return resumo_processo.get("paciente_crianca") is True
+
+
+def _is_older_adult(resumo_processo):
+    age = _idade_paciente(resumo_processo)
+    if age is not None:
+        return age >= 60
+    return resumo_processo.get("paciente_idoso") is True
+
+
+AUTO_MAX_PRIORITY_RULES = (
+    ("tratamento_oncologico", "Tratamento oncológico", _is_treatment_oncologic),
+    ("crianca", "Criança até 11 anos", _is_child),
+    ("pessoa_idosa", "Pessoa idosa a partir de 60 anos", _is_older_adult),
+)
+
 
 user_roles = db.Table(
     'user_roles',
@@ -244,6 +359,11 @@ class ProcessoSEI(db.Model):
     dataRecebimento = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     prioridade = db.Column(db.String(50), nullable=False)
     prioridade_original = db.Column(db.String(50), nullable=True)
+    prioridade_oncologica = db.Column(db.Boolean, nullable=False, default=False)
+    prioridade_crianca = db.Column(db.Boolean, nullable=False, default=False)
+    prioridade_idoso = db.Column(db.Boolean, nullable=False, default=False)
+    prioridade_manual_override = db.Column(db.String(20), nullable=True)
+    prioridade_manual_justificativa = db.Column(db.Text, nullable=True)
     foi_alterado = db.Column(db.Boolean, nullable=False, default=False)
     arquivoPdf = db.Column(db.String(255), nullable=True)
     iaConfidence = db.Column(db.Float, nullable=False, default=0.0)
@@ -335,8 +455,31 @@ class ProcessoSEI(db.Model):
         else: #Mais de uma semana para o fim do prazo.
             return "Baixa" 
 
+    def prioridades_automaticas(self):
+        resumo_processo = _resumo_processo_dict(self.resumo)
+        return [
+            {"codigo": codigo, "descricao": descricao}
+            for codigo, descricao, regra in AUTO_MAX_PRIORITY_RULES
+            if regra(resumo_processo)
+        ]
+
     #Atualiza a prioridade do processo cruzando o prazo com a prioridade do remetente.
     def atualizar_prioridade(self):
+        if self.prioridade_manual_override is not None:
+            self.prioridade = self.prioridade_manual_override
+            return self.prioridade
+
+        prioridade_manual = any(
+            (
+                self.prioridade_oncologica,
+                self.prioridade_crianca,
+                self.prioridade_idoso,
+            )
+        )
+        if self.prioridades_automaticas() or prioridade_manual:
+            self.prioridade = "Máxima"
+            return self.prioridade
+
         #Calcula a prioridade baseada exclusivamente na data de vencimento
         prioridade_prazo = self.calcular_prioridade_prazo(self.data_vencimento)
         
@@ -376,6 +519,11 @@ class ProcessoSEI(db.Model):
         dataRevisao=None,
         arquivoPdf=None,
         prioridade_original=None,
+        prioridade_oncologica=False,
+        prioridade_crianca=False,
+        prioridade_idoso=False,
+        prioridade_manual_override=None,
+        prioridade_manual_justificativa=None,
         foi_alterado=False,
         status_processamento="Concluído",
         erro_processamento=None,
@@ -399,6 +547,11 @@ class ProcessoSEI(db.Model):
         self.partes = partes
         self.arquivoPdf = arquivoPdf
         self.prioridade_original = prioridade_original
+        self.prioridade_oncologica = prioridade_oncologica
+        self.prioridade_crianca = prioridade_crianca
+        self.prioridade_idoso = prioridade_idoso
+        self.prioridade_manual_override = prioridade_manual_override
+        self.prioridade_manual_justificativa = prioridade_manual_justificativa
         self.foi_alterado = foi_alterado
         self.erro_processamento = erro_processamento
         self.prazo_legal_dias = prazo_legal_dias
@@ -432,6 +585,12 @@ class ProcessoSEI(db.Model):
             'erro_processamento': self.erro_processamento,
             'tempo_analise': self.tempo_analise,
             'prioridade': self.prioridade,
+            'prioridade_oncologica': self.prioridade_oncologica,
+            'prioridade_crianca': self.prioridade_crianca,
+            'prioridade_idoso': self.prioridade_idoso,
+            'prioridade_automatica_motivos': self.prioridades_automaticas(),
+            'prioridade_manual_override': self.prioridade_manual_override,
+            'prioridade_manual_justificativa': self.prioridade_manual_justificativa,
             'dataRecebimento': self.dataRecebimento.strftime('%d/%m/%Y') if self.dataRecebimento else None,
             'dataPreAnalise': self.dataPreAnalise.strftime('%d/%m/%Y') if self.dataPreAnalise else None,
             'dataRevisao': self.dataRevisao.strftime('%d/%m/%Y') if self.dataRevisao else None,

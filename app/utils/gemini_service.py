@@ -189,6 +189,10 @@ class CidEncontrado(BaseModel):
 
 class DadosClinicos(BaseModel):
     paciente: Optional[str] = None
+    idade_paciente: Optional[int] = None
+    data_nascimento_paciente: Optional[str] = None
+    paciente_crianca: Optional[bool] = None
+    paciente_idoso: Optional[bool] = None
     municipio: Optional[str] = None
     medicamentos_solicitados: List[MedicamentoSolicitado] = Field(default_factory=list)
     cids_encontrados: List[CidEncontrado] = Field(default_factory=list)
@@ -350,12 +354,17 @@ class GeminiService:
         Responda OBRIGATORIAMENTE em JSON estruturado:
         {
           "paciente": "Nome completo",
+          "idade_paciente": "Idade em anos explicitamente informada nos documentos (null se ausente)",
+          "data_nascimento_paciente": "Data de nascimento do paciente em YYYY-MM-DD, somente se identificada em RG/CNH ou documento equivalente (null se ausente)",
+          "paciente_crianca": "true somente se o próprio paciente estiver identificado como menor de 12 anos; caso contrário false ou null",
+          "paciente_idoso": "true somente se o próprio paciente estiver identificado como pessoa com 60 anos ou mais; caso contrário false ou null",
           "municipio": "Município exato (retorne null se não houver menção explícita)",
           "medicamentos_solicitados": [{"nome": "Nome do medicamento", "apresentacao": "Concentração e forma farmacêutica do PRODUTO (ex.: comprimido 2mg, solução oral gotas)", "origem": "Documento onde essa apresentação foi lida"}],
           "cids_encontrados": [{"codigo": "Código CID exato, incluindo o ponto decimal quando houver", "origem": "Documento onde foi lido"}]
         }
 
         REGRAS ABSOLUTAS:
+        - Extraia idade/data de nascimento somente quando houver evidência explícita ligada ao paciente. Em RG/CNH, extraia a data de nascimento (não a data de emissão) em YYYY-MM-DD. Marque paciente_crianca/paciente_idoso apenas quando os documentos identificarem explicitamente o próprio paciente como criança menor de 12 anos/idoso com 60 anos ou mais; não use menções genéricas, citações legais ou dados de terceiros.
         - Extraia TODOS os medicamentos expressamente solicitados no requerimento formal, incluindo os que constam em receituários, laudos e guias anexados que fundamentem o pedido.
         - Só extraia um medicamento se houver receituário, laudo ou guia com a apresentação (dose/forma) concreta. Ignore QUALQUER medicamento citado apenas no histórico/anamnese narrativa (ex.: "faz uso ocasional de...", "já utilizou..."), sem documento que fundamente o pedido formal.
         - NUNCA registre como medicamento uma sigla de classe terapêutica (ex.: TARV, ATB) nem um fragmento de texto ilegível/corrompido de OCR que não seja um nome de medicamento real e reconhecível.
@@ -415,16 +424,17 @@ class GeminiService:
         "à noite") — isso não define um item novo nem deve compor o campo "apresentacao".
 
         Faça, em ordem:
-        1. Para cada medicamento citado em receituários, laudos ou guias do TEXTO ORIGINAL, confirme se ele
+        1. Confira idade, data de nascimento e faixa etária do paciente contra o TEXTO ORIGINAL. Em RG/CNH, diferencie nascimento de emissão; se a data estiver explícita, retorne-a em YYYY-MM-DD. Marque criança/idoso somente quando a evidência se referir ao próprio paciente, nunca a menções genéricas ou terceiros.
+        2. Para cada medicamento citado em receituários, laudos ou guias do TEXTO ORIGINAL, confirme se ele
            aparece no JSON com a apresentação (concentração/forma) EXATAMENTE como escrita na fonte, sem
            misturar posologia/quantidade no campo.
-        2. Se o mesmo princípio ativo aparecer com concentrações ou formas farmacêuticas diferentes em
+        3. Se o mesmo princípio ativo aparecer com concentrações ou formas farmacêuticas diferentes em
            documentos diferentes, garanta que CADA uma conste como um item separado no JSON.
-        3. Para cada código CID-10 citado no TEXTO ORIGINAL — inclusive em campos "Observação" ou embutido
+        4. Para cada código CID-10 citado no TEXTO ORIGINAL — inclusive em campos "Observação" ou embutido
            dentro de parágrafos — confirme se está presente em "cids_encontrados". Não invente códigos que
            não constem literalmente no texto.
-        4. Corrija qualquer valor do JSON que não bata exatamente com o texto original (ex.: dose incorreta).
-        5. REMOVA do JSON qualquer item de "medicamentos_solicitados" que se enquadre em algum destes casos:
+        5. Corrija qualquer valor do JSON que não bata exatamente com o texto original (ex.: dose incorreta).
+        6. REMOVA do JSON qualquer item de "medicamentos_solicitados" que se enquadre em algum destes casos:
            (a) só é citado no histórico/anamnese narrativo, sem receituário/laudo/guia que o fundamente;
            (b) é uma sigla de classe terapêutica (ex.: TARV, ATB), não um nome de medicamento;
            (c) é texto de OCR ilegível/corrompido, sem corresponder a um nome de medicamento real;

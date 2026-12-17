@@ -17,7 +17,7 @@ from google.cloud import storage
 from google.genai import types
 from pydantic import BaseModel, Field
 
-from app.models import PromptConfig
+from app.models import PromptConfig, normalizar_dados_etarios
 from app.utils.rag_service import IncrementalRAG
 from app.utils.support_document_service import SupportDocumentService
 
@@ -112,6 +112,22 @@ class ResumoProcessoModel(BaseModel):
     diagnostico_informado: str = Field(
         default="não informado",
         description="Diagnóstico clínico textual descrito pelo médico assistente.",
+    )
+    idade_paciente: Optional[int] = Field(
+        default=None,
+        description="Idade em anos do paciente explicitamente informada; use null quando ausente, sem estimar.",
+    )
+    data_nascimento_paciente: Optional[str] = Field(
+        default=None,
+        description="Data de nascimento do paciente quando claramente identificada em RG/CNH ou documento equivalente, no formato YYYY-MM-DD; null se ausente. Não use datas de emissão ou de outras pessoas.",
+    )
+    paciente_crianca: Optional[bool] = Field(
+        default=None,
+        description="True somente quando os documentos identificam o paciente deste processo como criança menor de 12 anos; não marque por menções genéricas ou a terceiros.",
+    )
+    paciente_idoso: Optional[bool] = Field(
+        default=None,
+        description="True somente quando os documentos identificam o paciente deste processo como pessoa idosa com 60 anos ou mais; não marque por menções genéricas ou a terceiros.",
     )
     objetivo_da_solicitacao: str = Field(
         default="não informado",
@@ -578,6 +594,7 @@ class AdkResumoService:
             "Você é um farmacêutico avaliador da Secretaria de Saúde do Estado de Pernambuco (SES-PE).\n"
             "Sua análise é estritamente técnica, preliminar e imparcial.\n\n"
             "DIRETRIZES FUNDAMENTAIS:\n"
+            "0. IDENTIFICAÇÃO ETÁRIA DO PACIENTE: Procure no processo a idade ou a data de nascimento do paciente, inclusive em RG/CNH. Preencha `data_nascimento_paciente` apenas se a data estiver claramente identificada como sendo do paciente e no formato YYYY-MM-DD; ignore data de emissão e datas de terceiros. Marque `paciente_crianca=true` somente se o próprio paciente estiver identificado como menor de 12 anos/criança, e `paciente_idoso=true` somente se estiver identificado como pessoa com 60 anos ou mais/idosa. Não marque por menções genéricas, citações legais ou referência a outras pessoas.\n"
             "1. HIGIENIZAÇÃO CLÍNICA E VALIDAÇÃO DE PRESCRIÇÃO:\n"
             "   - Considere APENAS medicamentos com prescrição médica ativa, laudo circunstanciado ou receituário comprovado nos autos. Descarte menções soltas em anamnese/histórico clínico narrativo ('relata uso prévio de...', 'já fez tratamento com...') que não constituam o objeto da solicitação atual.\n"
             "   - Descarte siglas de classes terapêuticas genéricas (ex.: TARV, ATB) e termos corrompidos ou ilegíveis de OCR.\n"
@@ -700,6 +717,11 @@ class AdkResumoService:
         resumo_processo.setdefault("medicamento_solicitado", "não informado")
         resumo_processo.setdefault("cid_informado", "não informado")
         resumo_processo.setdefault("diagnostico_informado", "não informado")
+        resumo_processo.setdefault("idade_paciente", None)
+        resumo_processo.setdefault("data_nascimento_paciente", None)
+        resumo_processo.setdefault("paciente_crianca", None)
+        resumo_processo.setdefault("paciente_idoso", None)
+        normalizar_dados_etarios(resumo_processo)
         resumo_processo.setdefault("objetivo_da_solicitacao", "não informado")
 
         # Higienização e validação determinística de CIDs no payload

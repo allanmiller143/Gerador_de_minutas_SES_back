@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from app.models import PromptConfig
+from app.models import PromptConfig, normalizar_dados_etarios
 from app.utils.gemini_service import GeminiService
 
 
@@ -14,6 +14,7 @@ _DEFAULT_EDITABLE_PROMPT = (
     "Sua análise é estritamente técnica e preliminar.\n\n"
     "A presença de processos, protocolos ou solicitações vinculadas a RENAME, REESME ou CEAF não implica deferimento automático.\n"
     "Aferir CID/diagnóstico com medicamento e confronto com PCDT/Norma/Guia antes de qualquer sugestão conclusiva.\n\n"
+    "Identifique a idade ou a data de nascimento do paciente em seus documentos de identidade (RG/CNH), sem confundir com data de emissão ou dados de terceiros. Marque os campos de criança/idoso somente quando houver evidência explícita sobre o próprio paciente.\n\n"
     "DIRETRIZES DE APRESENTAÇÃO E CIDs:\n"
     "- Sempre incluir todas as apresentações e dosagens solicitadas na prescrição/processo.\n"
     "- Sempre informar todas as apresentações e dosagens oficialmente disponíveis e padronizadas no SUS para os insumos dispensados ou dispensáveis.\n"
@@ -47,6 +48,10 @@ _FIXED_JSON_SCHEMA = (
     "- medicamento_solicitado\n"
     "- cid_informado\n"
     "- diagnostico_informado\n"
+    "- idade_paciente (idade em anos explicitamente informada; null se ausente)\n"
+    "- data_nascimento_paciente (data de nascimento do paciente em YYYY-MM-DD, somente se identificada em documento de identidade; null se ausente)\n"
+    "- paciente_crianca (true somente se o paciente for identificado como menor de 12 anos; false ou null sem evidência)\n"
+    "- paciente_idoso (true somente se o paciente for identificado como pessoa com 60 anos ou mais; false ou null sem evidência)\n"
     "- objetivo_da_solicitacao\n"
 )
 
@@ -168,6 +173,11 @@ class ResumoService:
         resumo_processo.setdefault("medicamento_solicitado", "não informado")
         resumo_processo.setdefault("cid_informado", "não informado")
         resumo_processo.setdefault("diagnostico_informado", "não informado")
+        resumo_processo.setdefault("idade_paciente", None)
+        resumo_processo.setdefault("data_nascimento_paciente", None)
+        resumo_processo.setdefault("paciente_crianca", None)
+        resumo_processo.setdefault("paciente_idoso", None)
+        normalizar_dados_etarios(resumo_processo)
         resumo_processo.setdefault("objetivo_da_solicitacao", "não informado")
 
         confronto = normalized["confronto_documentacao_suporte"]
