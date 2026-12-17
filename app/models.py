@@ -17,15 +17,17 @@ class User(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     username = db.Column(db.String(80), unique=True, nullable=False)
     email = db.Column(db.String(120), unique=True, nullable=False)
+    sei_username = db.Column(db.String(80), unique=True, nullable=True)
     password = db.Column(db.String(128), nullable=False)
     is_active = db.Column(db.Boolean, default=True)
 
     roles = db.relationship('Role', secondary=user_roles, lazy='subquery',
                             backref=db.backref('users', lazy=True))
 
-    def __init__(self, username, email, password, roles=None):
+    def __init__(self, username, email, password, roles=None, sei_username=None):
         self.username = username
         self.email = email
+        self.sei_username = (sei_username or "").strip().lower() or None
         self.password = bcrypt.generate_password_hash(password).decode('utf-8')
         if roles is not None:
             self.roles = roles

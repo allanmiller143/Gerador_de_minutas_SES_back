@@ -11,6 +11,7 @@ def register():
     email = data.get("email")
     password = data.get("password")
     role_name = data.get("role", "analyst") # Default role is 'analyst'
+    sei_username = (data.get("sei_username") or "").strip().lower() or None
 
     if not username or not email or not password:
         return jsonify({"msg": "Usuário, e-mail e senha são obrigatórios"}), 400
@@ -19,12 +20,20 @@ def register():
         return jsonify({"msg": "Nome de usuário já existe"}), 409
     if User.query.filter_by(email=email).first():
         return jsonify({"msg": "E-mail já registrado"}), 409
+    if sei_username and User.query.filter_by(sei_username=sei_username).first():
+        return jsonify({"msg": "Usuário do SEI já está vinculado a outra conta"}), 409
 
     role = Role.query.filter_by(name=role_name).first()
     if not role:
         return jsonify({"msg": f"Perfil {role_name} não encontrado"}), 400
 
-    new_user = User(username=username, email=email, password=password, roles=[role])
+    new_user = User(
+        username=username,
+        email=email,
+        password=password,
+        roles=[role],
+        sei_username=sei_username,
+    )
     db.session.add(new_user)
     db.session.commit()
 
@@ -55,8 +64,13 @@ def refresh():
 @jwt_required()
 def protected():
     current_user_id = get_jwt_identity()
-    user = db.session.get(User, current_user_id)
-    return jsonify(logged_in_as=user.username, roles=[role.name for role in user.roles]), 200
+    user = db.session.get(User, int(current_user_id))
+    return jsonify(
+        logged_in_as=user.username,
+        email=user.email,
+        sei_username=user.sei_username,
+        roles=[role.name for role in user.roles]
+    ), 200
 
 @auth_bp.route("/change-password", methods=["POST"])
 @jwt_required()
@@ -81,3 +95,28 @@ def change_password():
 
     return jsonify({"msg": "Senha alterada com sucesso"}), 200
 
+@auth_bp.route("/profile", methods=["PATCH"])
+@jwt_required()
+def update_own_profile():
+    current_user_id = get_jwt_identity()
+    user = db.session.get(User, int(current_user_id))
+    if not user:
+        return jsonify({"msg": "Usuário não encontrado"}), 404
+
+    data = request.get_json() or {}
+    if "sei_username" in data:
+        sei_username = (data.get("sei_username") or "").strip().lower() or None
+        if sei_username:
+            existente = User.query.filter(
+                User.sei_username == sei_username,
+                User.id != user.id
+            ).first()
+            if existente:
+                return jsonify({"msg": "Este usuário do SEI já está vinculado a outra conta"}), 409
+        user.sei_username = sei_username
+
+    db.session.commit()
+    return jsonify({
+        "msg": "Perfil atualizado com sucesso",
+        "sei_username": user.sei_username,
+    }), 200
