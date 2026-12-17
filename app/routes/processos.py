@@ -588,16 +588,19 @@ def _process_queued_analysis(processo_id: int, apenas_minuta: bool = False, retr
                     persist_kwargs["batch_run_id"] = batch_run_id
                 
                 _persist_generated_resumo(sei_dict, "sistema", "reidratação" if batch_run_id else "automático", **persist_kwargs)
+                db.session.commit()
                 print(f"Async worker: Resumo gerado e versionado para o processo SEI {processo.numero} (ID={processo_id}).")
             except Exception as resumo_err:
+                db.session.rollback()
                 print(f"Aviso: Erro na persistência do resumo batch para o processo SEI {processo.numero} (ID={processo_id}): {resumo_err}")
 
         # Chamada única e centralizada para a análise (Fluxo Completo ou Apenas Minuta)
-        _execute_analise_processo(
-            processo,
-            apenas_minuta=apenas_minuta,
-            process_text=ocr_cache.get("text"),
-        )
+        with db.session.no_autoflush:
+            _execute_analise_processo(
+                processo,
+                apenas_minuta=apenas_minuta,
+                process_text=ocr_cache.get("text"),
+            )
 
         # Atualiza status para Concluído.
         processo.atualizar_prioridade()
