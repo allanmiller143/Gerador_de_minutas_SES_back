@@ -257,6 +257,13 @@ def _get_chat_knowledge_files(processo: ProcessoSEI):
     return [str(item).strip() for item in raw_files if str(item or "").strip()][:10]
 
 
+def _minuta_em_processamento(processo):
+    return str(processo.status_processamento or "").strip().lower() in {
+        "pendente", "processando", "em análise", "em_analise", "analisando",
+        "análise em andamento", "running", "pending", "queued",
+    }
+
+
 def _build_chat_knowledge_context(gemini_service, query, selected_files):
     if not selected_files:
         return ""
@@ -278,6 +285,7 @@ def _build_processo_chat_prompt(
     conversa: list[dict] | None = None,
     knowledge_base_files: list[str] | None = None,
     knowledge_context: str | None = None,
+    minuta_atual: str | None = None,
 ) -> str:
     active_version = ResumoTecnicoVersion.query.filter_by(
         sei_id=str(processo.id),
@@ -292,7 +300,7 @@ def _build_processo_chat_prompt(
         "prioridade": processo.prioridade,
         "resumo": processo.resumo,
         "resumo_tecnico": active_version.payload if active_version else None,
-        "minuta": processo.minuta or processo.iaSugestao or (active_version.minuta if active_version else None),
+        "minuta": minuta_atual if minuta_atual is not None else processo.minuta or processo.iaSugestao or (active_version.minuta if active_version else None),
         "arquivos_base_conhecimento": knowledge_base_files or [],
     }
     historico = "\n".join(
@@ -726,36 +734,78 @@ def chat_processo(processo_id):
         return jsonify({'msg': 'Processo não encontrado'}), 404
 
     data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Envie um objeto JSON válido."}), 400
     conversa, pergunta = _normalize_chat_payload(data)
     if not pergunta:
         return jsonify({"error": "Informe a pergunta."}), 400
 
     from app.utils.gemini_service import GeminiService
+    from app.utils.chat_minuta_service import ChatMinutaError, responder_chat_minuta
 
-    gemini_service = GeminiService()
-    knowledge_base_files = _get_chat_knowledge_files(processo)
-    knowledge_query = f"Assunto do processo: {processo.assunto}\nPergunta: {pergunta}"
-    knowledge_context = _build_chat_knowledge_context(
-        gemini_service,
-        knowledge_query,
-        knowledge_base_files,
+    minuta_salva = processo.minuta
+    status_inicial = processo.status
+    processamento_inicial = processo.status_processamento
+    minuta_atual = data.get("minuta_atual", processo.minuta or processo.iaSugestao or "")
+    if not isinstance(minuta_atual, str):
+        return jsonify({"error": "A minuta atual deve ser um texto."}), 400
+    permitir_edicao = (
+        data.get("permitir_edicao", True) is True
+        and status_inicial != "Concluído"
+        and not _minuta_em_processamento(processo)
     )
 
-    resposta = gemini_service.generate_response(
-        _build_processo_chat_prompt(
-            processo,
-            pergunta,
-            conversa,
-            knowledge_base_files=knowledge_base_files,
-            knowledge_context=knowledge_context,
-        ),
-        model=data.get("model", "gemini-2.5-pro"),
-    )
-    if not resposta:
-        return jsonify({"error": "Falha ao gerar resposta do chatbot."}), 500
+    try:
+        gemini_service = GeminiService()
+        knowledge_base_files = _get_chat_knowledge_files(processo)
+        knowledge_query = f"Assunto do processo: {processo.assunto}\nPergunta: {pergunta}"
+        knowledge_context = _build_chat_knowledge_context(
+            gemini_service, knowledge_query, knowledge_base_files,
+        )
+        resultado, minuta_editada = responder_chat_minuta(
+            gemini_service,
+            _build_processo_chat_prompt(
+                processo, pergunta, conversa,
+                knowledge_base_files=knowledge_base_files,
+                knowledge_context=knowledge_context,
+                minuta_atual=minuta_atual,
+            ),
+            minuta_atual,
+            permitir_edicao,
+            model=data.get("model", "gemini-2.5-pro"),
+        )
+        if minuta_editada is not None:
+            if not permitir_edicao:
+                return jsonify({"error": "Este processo não permite edição da minuta pelo chat."}), 409
+            if "minuta_base" not in data or data["minuta_base"] != minuta_salva:
+                return jsonify({"error": "A minuta foi atualizada ou está desatualizada nesta tela. Recarregue o documento antes de pedir a edição novamente."}), 409
+            atualizados = ProcessoSEI.query.filter(
+                ProcessoSEI.id == processo_id,
+                ProcessoSEI.minuta == minuta_salva,
+                ProcessoSEI.status == status_inicial,
+                ProcessoSEI.status_processamento == processamento_inicial,
+            ).update({
+                "minuta": minuta_editada,
+                "foi_alterado": True,
+            }, synchronize_session=False)
+            if not atualizados:
+                db.session.rollback()
+                return jsonify({"error": "O processo mudou durante a edição. Recarregue o documento e tente novamente."}), 409
+            db.session.commit()
+        resposta = resultado.resposta
+    except ChatMinutaError as exc:
+        db.session.rollback()
+        return jsonify({"error": str(exc)}), 422
+    except Exception:
+        db.session.rollback()
+        logging.exception("Falha no chat do processo %s", processo_id)
+        return jsonify({"error": "Não foi possível concluir o pedido do chat. Tente novamente. A minuta não foi alterada por este pedido."}), 502
 
     return jsonify({
         "resposta": resposta,
+        "acao": resultado.acao,
+        "minuta_atualizada": minuta_editada is not None,
+        "minuta": minuta_editada,
         "conversa": conversa + [
             {"role": "user", "content": pergunta},
             {"role": "assistant", "content": resposta},
@@ -776,6 +826,9 @@ def update_status(processo_id):
         return jsonify({'msg': 'Processo não encontrado'}), 404
 
     data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Envie um objeto JSON válido."}), 400
+
     campos_prioridade_legal = (
         "prioridade_oncologica",
         "prioridade_crianca",
@@ -808,6 +861,26 @@ def update_status(processo_id):
         return jsonify({"error": "Informe uma justificativa para a prioridade manual."}), 400
     if override is None and justificativa_override:
         return jsonify({"error": "Remova a justificativa ao limpar a prioridade manual."}), 400
+
+    if 'minuta' in data and 'minuta_base' in data:
+        if processo.status == "Concluído":
+            return jsonify({"error": "Processos concluídos não permitem editar ou desfazer alterações na minuta."}), 409
+        if _minuta_em_processamento(processo):
+            return jsonify({"error": "Aguarde a conclusão do processamento antes de editar a minuta."}), 409
+        if not isinstance(data['minuta'], str):
+            return jsonify({"error": "A minuta deve ser um texto."}), 400
+        atualizados = ProcessoSEI.query.filter(
+            ProcessoSEI.id == processo_id,
+            ProcessoSEI.minuta == data['minuta_base'],
+            ProcessoSEI.status == processo.status,
+            ProcessoSEI.status_processamento == processo.status_processamento,
+        ).update({
+            "minuta": data['minuta'],
+        }, synchronize_session=False)
+        if not atualizados:
+            db.session.rollback()
+            return jsonify({"error": "O processo mudou no servidor. Recarregue a minuta antes de salvar ou desfazer."}), 409
+        db.session.refresh(processo)
 
     if 'status' in data:
         #Quando entrar em 'Em revisão' registra início da análise caso esteja vazio.
@@ -867,22 +940,34 @@ def update_status(processo_id):
 @processos_bp.route('/dashboard/metrics', methods=['GET'])
 @jwt_required()
 def dashboard_metrics():
-    # Retorna os valores por status para os cards do Dashboard
+    from app.utils.rename_sync_service import obter_info_atualizacao_rename
+
     counts = db.session.query(
         ProcessoSEI.status,
         func.count(ProcessoSEI.id)
     ).group_by(ProcessoSEI.status).all()
 
     result = {status: count for status, count in counts}
+    rename_info = obter_info_atualizacao_rename()
 
     return jsonify({
         'preAnalisadosIA': result.get('Pré-análise', 0),
         'emRevisaoHumana': result.get('Em revisão', 0),
         'concluidos': result.get('Concluído', 0),
-        'falhas': result.get('Falha na análise', 0) + result.get('Erro de análise', 0), #Conta os erros
+        'falhas': result.get('Falha na análise', 0) + result.get('Erro de análise', 0),
         'total': sum(result.values()),
+        'rename_ultima_atualizacao': rename_info['atualizada_em_texto'],
+        'rename_ultima_atualizacao_iso': rename_info['atualizada_em_iso'],
     }), 200
 
+
+@processos_bp.route('/rename/sincronizar', methods=['POST'])
+@jwt_required()
+def sincronizar_rename_manual():
+    from app.utils.rename_sync_service import sincronizar_rename_diaria
+    resultado = sincronizar_rename_diaria()
+    status_code = 200 if resultado.get("status") == "ok" else 500
+    return jsonify(resultado), status_code
 
 # ---------------------------------------------------------------------------
 # Upload e IA (Gemini)

@@ -623,6 +623,9 @@ class AdkResumoService:
             "8. O campo `necessita_revisao_humana` deve ser SEMPRE True.\n"
         )
 
+        from app.utils.rename_sync_service import obter_info_atualizacao_rename
+        rename_data = obter_info_atualizacao_rename().get("atualizada_em_texto") or "versão vigente na Base de Conhecimento"
+
         if include_minuta:
             instruction += (
                 "\n9. No campo `minuta_parecer`, elabore o PARECER TÉCNICO institucional com a ESTRUTURA OBRIGATÓRIA:\n"
@@ -630,6 +633,7 @@ class AdkResumoService:
                 f"   2. IDENTIFICAÇÃO DO PROCESSO: Processo SEI nº {numero_sei or 'N/I'}.\n"
                 "   3. RELATÓRIO SINTÉTICO: Paciente, medicamento(s) pleiteado(s) incluindo TODAS as apresentações e dosagens solicitadas, CID/diagnóstico e prescrições discriminadas.\n"
                 "   4. ANÁLISE TÉCNICA E FUNDAMENTAÇÃO: Confronto das evidências com o PCDT/RENAME/REESME e critérios do SUS:\n"
+                f"      - Citar expressamente que a consulta à RENAME refere-se à base atualizada em {rename_data}.\n"
                 "      - Discriminar e analisar CADA medicamento e cada apresentação/dosagem solicitada em tópicos ou itens individuais.\n"
                 "      - Para cada insumo dispensado ou dispensável, informar expressamente TODAS as apresentações e dosagens disponíveis na RENAME/REESME.\n"
                 "      - Se a concentração/forma solicitada não estiver padronizada no SUS, registrar expressamente: 'A apresentação e dosagem solicitadas não estão padronizadas para fornecimento.', informando todas as apresentações padronizadas disponíveis na RENAME/REESME.\n"
@@ -895,6 +899,9 @@ class AdkResumoService:
         numero_sei: str | None = None,
     ) -> str:
         """Gera de forma ágil apenas a minuta de parecer institucional usando o resumo estruturado pré-existente."""
+        from app.utils.rename_sync_service import obter_info_atualizacao_rename
+        rename_data = obter_info_atualizacao_rename().get("atualizada_em_texto") or "versão vigente na Base de Conhecimento"
+        
         instruction = (
             "Você é um farmacêutico avaliador da Secretaria de Saúde do Estado de Pernambuco (SES-PE).\n"
             "Elabore um PARECER TÉCNICO institucional com base estrita no resumo técnico fornecido.\n\n"
@@ -909,7 +916,7 @@ class AdkResumoService:
             "1. CABEÇALHO INSTITUCIONAL: Secretaria de Saúde de Pernambuco (SES-PE) / Assistência Farmacêutica.\n"
             f"2. IDENTIFICAÇÃO DO PROCESSO: Processo SEI nº {numero_sei or 'N/I'}.\n"
             "3. RELATÓRIO SINTÉTICO: Paciente, medicamento(s) pleiteado(s) incluindo TODAS as apresentações e dosagens solicitadas, CID/diagnóstico e prescrições discriminadas.\n"
-            "4. ANÁLISE TÉCNICA E FUNDAMENTAÇÃO: Confronto das evidências com o PCDT/RENAME/REESME e critérios do SUS. Discriminar cada medicamento e apresentação em tópicos separados. Informar todas as apresentações padronizadas disponíveis no SUS. Se a concentração/forma não estiver padronizada, registrar a frase padrão obrigatória. Se o medicamento for fornecido no SUS para outros CIDs mas não para o CID atual, relacionar todos esses outros CIDs e listar todas as alternativas padronizadas para o CID do paciente.\n"
+            f"4. ANÁLISE TÉCNICA E FUNDAMENTAÇÃO: Confronto das evidências com o PCDT/RENAME (base atualizada em {rename_data})/REESME e critérios do SUS. Discriminar cada medicamento e apresentação em tópicos separados. Informar todas as apresentações padronizadas disponíveis no SUS. Se a concentração/forma não estiver padronizada, registrar a frase padrão obrigatória. Se o medicamento for fornecido no SUS para outros CIDs mas não para o CID atual, relacionar todos esses outros CIDs e listar todas as alternativas padronizadas para o CID do paciente.\n"
             "5. CONCLUSÃO TÉCNICA SUGERIDA: Sugestão preliminar fundamentada item a item, orientações das alternativas e apresentações no SUS, pendências documentais e necessidade expressa de validação humana final.\n"
             "Não adicione introduções ou saudações fora do padrão formal do parecer."
         )
